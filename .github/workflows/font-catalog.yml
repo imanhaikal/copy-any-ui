@@ -1,0 +1,62 @@
+name: Font catalogue
+
+# Writes src/fonts/catalog.txt anew from Fontsource once a month, and opens a pull request if it
+# or the gallery changed. While that pull request is open, later runs update it.
+#
+# Two things to know about a pull request opened with GITHUB_TOKEN:
+# - "Allow GitHub Actions to create and approve pull requests" must be on in the repository's
+#   Actions settings.
+# - It doesn't start other workflows, so CI doesn't run on it by itself. The tests run here first;
+#   close and reopen the pull request to run CI as well.
+on:
+  schedule:
+    - cron: "15 4 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: font-catalog
+
+jobs:
+  refresh:
+    name: Refresh
+    # A fork has the schedule too, but no use for the pull request.
+    if: github.repository == 'poyrazavsever/copy-any-ui'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo run --locked --example font-catalog
+      # The gallery names fonts from the catalogue, and a test checks that it is current.
+      - run: cargo test --locked --test registry -- --ignored
+      - run: cargo test --locked
+      - name: Open or update the pull request
+        run: |
+          if [ -z "$(git status --porcelain -- $FILES)" ]; then
+            echo "The catalogue is current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git add -- $FILES
+          git commit -m "$TITLE"
+          gh auth setup-git
+          git push --force origin "$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES: src/fonts/catalog.txt registry
+          BRANCH: chore/font-catalogue
+          TITLE: "🔨 chore(fonts): refresh the font catalogue"
+          BODY: The catalogue is written by `cargo run --example font-catalog`, and `registry/` follows from it. `cargo test --locked` passed with both.
